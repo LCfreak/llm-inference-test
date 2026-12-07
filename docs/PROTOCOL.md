@@ -207,7 +207,7 @@ independent draws, so bootstrap intervals are optimistic. See `paper/main.tex`
 | Models | Llama-3.2-1B-Instruct (fp32), Qwen2.5-3B-Instruct (fp16) |
 | Documents | 60 per language, 10 consecutive sentences each |
 | Polices | 12: six eviction, six merge |
-| Ratio points | 0.3, 0.6, 0.8 and the per-document equal-memory ratio |
+| Ratio points | 0.3, 0.6, 0.8, the per-document equal-memory ratio, and the fixed-budget ratio where $P_\ell > 1024$ |
 | Total rows | 36,072 |
 
 Policy list and the operator control (`evict_snapkv` vs `merge_snapkv`, identical

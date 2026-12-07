@@ -38,7 +38,8 @@ imposes, because memory, not token count, is what limits concurrency.
 | 5 | **The protocol changes the answer by an order of magnitude.** For the same policy and documents, the worst equal-memory cell is $10.8\times$ (Llama) and $10.6\times$ (Qwen) larger than the worst fixed-budget cell, because the fixed budget never compresses the short-context languages. | `results/tables/fixed_budget.csv` |
 
 **Scale.** 36,072 scored prompt-compression measurements: 6 languages ×
-2 models × 12 policies × 3 ratio points, over 60 documents of 10 sentences each.
+2 models × 12 policies, over 60 documents of 10 sentences each, at the grid
+ratios 0.3/0.6/0.8 plus the per-document equal-memory and fixed-budget points.
 Models: Llama-3.2-1B-Instruct (fp32) and Qwen2.5-3B-Instruct (fp16).
 
 ---
