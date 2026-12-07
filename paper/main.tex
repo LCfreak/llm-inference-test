@@ -1,0 +1,585 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{float}
+\usepackage{natbib}
+\usepackage[hidelinks]{hyperref}
+\newtheorem{proposition}{Proposition}
+
+\title{Equal Memory, Not Equal Tokens:\\
+Tokenizer Fertility Confounds KV-Cache Compression Evaluation}
+\author{Ashutosh Bhattarai}
+\date{Draft v0.9 --- December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Byte-pair tokenizers trained on English-skewed corpora fragment non-Latin
+scripts into two to seven times as many tokens as English. Because KV-cache
+size is counted in tokens, the same content occupies several times the cache in
+Nepali or Amharic as in English, and KV-cache compression is the obvious
+remedy. Yet compression is almost always evaluated at a fixed ratio or a fixed
+token budget, and both silently compare languages at different memory. We
+formalise the three protocols and show they cannot be reconciled: at a fixed
+budget $B$ the retained fraction is $B/P_\ell$, so the compression ratio is a
+deterministic function of tokenizer fertility. We sweep six languages, twelve
+policies and two model families (Llama-3.2-1B and Qwen2.5-3B) at an
+equal-memory budget of roughly 200 entries. Three findings follow. First,
+fertility is a property of the tokenizer, not the language: Amharic is the most
+expensive language for Llama ($7.48\times$) and the cheapest for Qwen
+($4.04\times$), and the two rankings are uncorrelated ($\rho=-0.10$). Second,
+compression damage does not track fertility: the rank correlation is $+0.70$
+for Llama and $-0.70$ for Qwen, while the fragility ordering itself is stable
+across models ($\rho=+0.90$). Third, at equal memory selection dominates
+aggregation: holding importance scores fixed, merging instead of evicting loses
+in all ten language--model cells (Holm $p\le 0.023$), while varying the
+selection rule moves damage by 8--11 points on average against 0.6--0.9 points
+for the operator. We release the sweep, the protocol and the analysis.
+\end{abstract}
+
+\section{Introduction}
+
+A multilingual serving stack budgets KV cache in tokens. That unit is not
+language-neutral. On FLORES-200 \citep{goyal2022}, the Llama-3.2 tokenizer
+needs $2.5$ tokens per English token for Nepali and $7.5$ for Amharic; the
+Qwen2.5 tokenizer needs $4.0$ for Amharic and $5.9$ for Tamil. Since attention
+cost and cache footprint both scale with sequence length, a request in a
+high-fertility language consumes several times the memory of an English request
+carrying the same content, and admits proportionally fewer concurrent requests
+at a fixed budget.
+
+KV-cache compression is the natural response, and the literature offers a large
+menu: attention-score eviction \citep{zhang2023h2o,li2024snapkv,xiao2023},
+key-norm and value-norm heuristics \citep{devoto2024,chitty2025}, adjacent
+merging \citep{zhang2024cam}, and low-rank or quantized representations
+\citep{liu2024kivi}. Almost all of it is evaluated at a \emph{fixed compression
+ratio}: remove 50\% of entries, report the perplexity delta. For a monolingual
+benchmark that is a coherent choice. Across languages it is not, because a
+fixed ratio removes the same \emph{fraction} while leaving wildly different
+\emph{amounts} of memory. At $r=0.6$ our Llama sweep leaves English 78 entries
+and Amharic 584.
+
+The alternative, a fixed token budget \citep{chitty2025}, looks fairer and is
+worse. At $C=1024$ English is not compressed at all, so its damage is zero by
+construction, while Amharic loses 28\% of its cache. The protocol reports that
+compression is nearly free because it has removed the hard cases from the test
+set.
+
+This paper argues that both standard protocols are confounded, in opposite
+directions, and that the confound is not a nuisance to be averaged over but the
+object of study. We make the following contributions.
+
+\begin{enumerate}
+\item \textbf{A formal account of the three protocols.} We show that under a
+fixed budget the retained fraction is a deterministic function of fertility,
+$B/P_\ell = B/(R_\ell P_{en})$, so no protocol can hold memory and compression
+ratio constant at once (Proposition~\ref{prop:impossible}). Equal memory is the
+only one of the three that fixes the quantity that actually limits concurrency.
+\item \textbf{A six-language, two-tokenizer sweep} over twelve policies, in
+which the same documents are scored under fixed ratio, fixed budget and equal
+memory. The three protocols disagree about the severity of compression by
+roughly an order of magnitude (10.8$\times$ for Llama, 10.6$\times$ for Qwen).
+\item \textbf{Evidence that fertility does not predict damage.} The
+fertility--damage correlation is $+0.70$ in Llama and $-0.70$ in Qwen, while
+the ordering of languages by fragility is stable across the two models
+($\rho=+0.90$). Fragility is a real property of the language--model pair; it is
+not token count.
+\item \textbf{An operator-isolation control.} By holding the importance scores
+fixed and changing only the aggregation step, we show that selection is
+first-order and aggregation second-order: the operator gap is 0.6--0.9 points
+against an average spread of 8--11 points across selection rules.
+\end{enumerate}
+
+\section{Related work}
+
+\paragraph{KV-cache compression.}
+StreamingLLM \citep{xiao2023} keeps attention sinks and a recent window.
+H2O \citep{zhang2023h2o} retains heavy hitters by accumulated attention;
+SnapKV \citep{li2024snapkv} scores keys from an observation window at the end of
+the prompt; Scissorhands \citep{liu2023scissorhands} exploits temporal
+locality. A parallel line merges adjacent entries rather than dropping them
+\citep{zhang2024cam}. Quantization and low-rank methods \citep{liu2024kivi}
+compress the representation instead of the set. Block-aligned, attention-free
+eviction with a fixed 256--4096-token budget is the setting we critique
+\citep{chitty2025}, and inverse key norm is our second attention-free baseline
+\citep{devoto2024}.
+
+\paragraph{Tokenizer fairness.}
+\citet{petrov2023} show that tokenizers introduce inequity between languages in
+cost and in generation quality. \citet{ahia2023} quantify the inference cost
+asymmetry of multilingual models, and \citet{rust2021} evaluate monolingual
+quality under multilingual tokenizers. These works establish that fertility
+differs across languages; we ask what that difference does to a compression
+benchmark, and show that it is not a stable language-level covariate.
+
+\paragraph{Evaluation protocols.}
+To our knowledge, no prior KV-compression study reports quality across
+languages at matched absolute memory. The closest practice is to report both a
+ratio and a budget, but the two are never reconciled, and the choice of
+languages is usually English-only.
+
+\section{Three protocols and why they cannot agree}
+
+\paragraph{Notation.}
+For a document in language $\ell$, let $P_\ell$ be its token length under the
+model's tokenizer, and let $P_{en}$ be the length of the English translation.
+Define fertility $R_\ell = P_\ell / P_{en}$. A compression policy removes a
+fraction $r_\ell\in[0,1)$ of cache entries, leaving $(1-r_\ell)P_\ell$.
+
+\paragraph{Fixed ratio.}
+Hold $r_\ell = r$ for all languages. Memory retained is $(1-r)P_\ell$, which
+grows linearly in fertility. At $r=0.6$ our sweep leaves English 78 entries and
+Amharic 584: the comparison is between a cache under severe pressure and one
+under almost none.
+
+\paragraph{Fixed budget.}
+Hold the retained count at $C$. Then
+\begin{equation}
+r_\ell = 1 - \frac{C}{P_\ell},
+\label{eq:fixedbudget}
+\end{equation}
+and any language with $P_\ell \le C$ is not compressed at all. At $C=1024$
+English, Hindi and Nepali are untouched in Llama; Amharic loses 28\%.
+
+\paragraph{Equal memory.}
+Set the budget to the English context length, $C = P_{en}$. Then
+\begin{equation}
+r_\ell = 1 - \frac{P_{en}}{P_\ell} = 1 - \frac{1}{R_\ell},
+\label{eq:equalmemory}
+\end{equation}
+so every language's compressed cache holds exactly as many entries as
+uncompressed English. For our data $r_\ell$ ranges from 0.60 (Hindi, Nepali) to
+0.87 (Amharic) under Llama, and from 0.75 to 0.83 under Qwen.
+
+\begin{proposition}\label{prop:impossible}
+For languages with unequal fertility, no protocol can hold both the memory
+budget $B$ and the compression ratio $r$ constant.
+\end{proposition}
+\begin{proof}
+If both are constant then $P_\ell = B/(1-r)$ is constant, so $R_\ell$ is
+constant. Contrapositive gives the claim.
+\end{proof}
+
+Proposition~\ref{prop:impossible} is the paper's methodological core. It means
+that every cross-lingual number is a number at a particular $(B,r)$ point, and
+that reporting only one coordinate hides which languages were compared at what
+pressure. We therefore report both, and interpret all quality numbers at equal
+memory, where $B\approx 196$ (Llama) and $B\approx 200$ (Qwen) entries.
+
+\section{Experimental setup}
+
+\paragraph{Data.}
+We use FLORES-200 \citep{goyal2022} for six languages: English, Nepali, Hindi,
+Bengali, Tamil and Amharic. We form 60 documents of ten consecutive sentences
+per language (600 sentences each). A document is tokenized as a whole; the
+first 75\% of tokens form the cached context and the remaining 25\% the scored
+continuation. No document hit the 4096-token cap, so no equal-memory ratio is
+biased by truncation.
+
+\paragraph{Models.}
+Llama-3.2-1B-Instruct in float32 and Qwen2.5-3B-Instruct in float16, both run
+with a hand-written eager attention path that is checked against the Hugging
+Face implementation by a parity gate before any sweep. The two models have
+different tokenizers, which is the point: they let us separate language
+properties from tokenizer properties.
+
+\paragraph{Policies.}
+Twelve: six eviction rules (SnapKV, SnapKV with word-boundary alignment, H2O,
+inverse key norm, value/key norm, sliding window) and six merge rules that
+share the same candidate scores but aggregate adjacent entries (SnapKV, cosine
+similarity, attention entropy, random, word boundary, fixed stride). The pair
+\texttt{evict\_snapkv}/\texttt{merge\_snapkv} is our operator control: identical
+selection scores, different aggregation.
+
+\paragraph{Metrics.}
+Primary is the perplexity increase on the continuation,
+$100(\exp(\Delta\mathrm{NLL})-1)$; we also record KL divergence from the
+uncompressed distribution and top-1 agreement. All are computed against an
+uncompressed forward pass of the same document.
+
+\paragraph{Statistics.}
+We report means over 60 documents with 95\% percentile bootstrap intervals
+(4000 resamples). Paired comparisons use the Wilcoxon signed-rank test over
+documents, with Holm correction across the five non-English languages within
+each model.
+
+\section{Results}
+
+\subsection{Fertility belongs to the tokenizer, not the language}
+
+Table~\ref{tab:fertility} and Figure~\ref{fig:decoupling}a give the token
+expansion for both tokenizers. Under Llama the ordering is Hindi $\approx$
+Nepali $<$ Bengali $<$ Tamil $\approx$ Amharic, with Amharic the most expensive
+at $7.48\times$. Under Qwen the ordering is Amharic $<$ Nepali $<$ Hindi $<$
+Bengali $<$ Tamil, with Amharic the \emph{cheapest} at $4.04\times$. The rank
+correlation between the two orderings is $\rho=-0.10$ ($p=0.87$).
+
+This is the first result and it constrains everything after it. ``Which
+language is token-expensive'' is not a property of the language; it is a
+property of the tokenizer--language pair. A study that treats fertility as a
+language-level covariate, or that chooses languages because they are
+``high-fertility'' under one tokenizer, is measuring its tokenizer.
+
+\begin{table}[t]
+\centering
+\caption{Token expansion $R_\ell$ and the equal-memory removal ratio
+$r_\ell = 1-1/R_\ell$ for the two tokenizers. The ordering changes: Amharic is
+the most expensive language for Llama and the cheapest for Qwen.}
+\label{tab:fertility}
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{Llama-3.2-1B} & \multicolumn{2}{c}{Qwen2.5-3B} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Language & $R_\ell$ & $r_\ell$ & $R_\ell$ & $r_\ell$ \\
+\midrule
+\input{tables/tab_fertility.tex}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig1_decoupling.pdf}
+\caption{(a) Token expansion per language under the two tokenizers. Lines are
+not parallel: Amharic moves from the most expensive language to the cheapest.
+(b) Perplexity increase at equal memory against fertility for
+\texttt{evict\_snapkv}. The fitted slope is positive for Llama and negative for
+Qwen, so fertility does not predict damage in a consistent direction.}
+\label{fig:decoupling}
+\end{figure}
+
+\subsection{Damage does not track fertility}
+
+Table~\ref{tab:equal} reports perplexity increase at equal memory for all twelve
+policies. Three patterns stand out.
+
+First, damage is bimodal across languages and does not follow fertility. Under
+Llama, Nepali ($2.52\times$) suffers 6.78\% while Tamil ($7.37\times$) suffers
+0.41\%. Under Qwen, Amharic ($4.04\times$) suffers 4.63\% while Hindi
+($4.37\times$) suffers 1.56\%. Regressing damage on log expansion gives no
+significant slope for any of the twelve policies in either model (all
+$p\ge0.10$; Appendix~\ref{app:regression}).
+
+Second, the sign of the association is not stable. For \texttt{evict\_snapkv}
+the Spearman correlation between fertility and damage is $+0.70$ under Llama
+and $-0.70$ under Qwen. Neither is significant at $n=5$, but the reversal means
+fertility cannot be used as a proxy in either direction. The earlier hypothesis
+that degradation scales with fertility is not supported by these data.
+
+Third, the fragility \emph{ordering} is stable even though the fertility
+ordering is not. Across the two models, the rank correlation of per-language
+damage is $+0.90$ ($p=0.037$) for \texttt{evict\_snapkv}, \texttt{evict\_h2o}
+and \texttt{merge\_snapkv}. Nepali and Amharic are fragile in both models;
+Bengali, Hindi and Tamil are not. This is not an artifact of the budget
+corresponding to different relative compressions: Llama keeps 40\% of
+Hindi/Nepali but 13.5\% of Amharic, while Qwen keeps 17\% of Tamil but 25\% of
+Amharic, and the damage ordering survives. Fragility is a real property of the
+language--model pair; it is simply not token count.
+
+\begin{table*}[t]
+\centering
+\caption{Perplexity increase (\%) at equal memory, $\sim$196 entries (Llama) and
+$\sim$200 (Qwen). Lower is better. English is the reference and is never
+compressed under this protocol. 95\% bootstrap intervals are in
+Appendix~\ref{app:ci}.}
+\label{tab:equal}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{lcccccccccc}
+\toprule
+& \multicolumn{5}{c}{Llama-3.2-1B} & \multicolumn{5}{c}{Qwen2.5-3B} \\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}
+Policy & NE & HI & BN & TA & AM & NE & HI & BN & TA & AM \\
+\midrule
+\input{tables/tab_equal_memory.tex}
+\end{tabular}
+\end{table*}
+
+\subsection{The protocols disagree by an order of magnitude}
+
+Table~\ref{tab:protocol} and Figure~\ref{fig:protocols} apply the three
+protocols to the same documents and the same policy. Table~\ref{tab:protocol}
+fixes \texttt{evict\_snapkv} so that the three rows per language are directly
+comparable; the headline number, taken over all twelve policies, changes by an
+order of magnitude. Under equal memory the worst cell is 43.09\% (Llama,
+\texttt{merge\_fixed}, Nepali); under a fixed budget the worst cell for the same
+policy is 4.00\% (Amharic), a ratio of 10.8. For Qwen, \texttt{evict\_vk} is
+worst under both protocols: 26.61\% (Amharic) at equal memory and 2.50\%
+(Tamil) under a fixed budget, a ratio of 10.6.
+
+The mechanism is visible in the compressed-fraction column. At $C=1024$ Llama
+compresses 0\% of English, Hindi and Nepali, 9\% of Bengali, and 27--28\% of
+Tamil and Amharic. Qwen, whose contexts are shorter, compresses 0\% of Amharic
+and 1\% of Hindi and Nepali. The set of languages a fixed budget actually tests
+is itself a function of the tokenizer.
+
+The fixed-ratio protocol fails in the other direction. It compresses every
+language equally in relative terms and therefore gives Amharic 584 entries
+against English's 78. A reader of a fixed-ratio table concludes that Amharic is
+the most robust language at $r=0.6$ (3.96\% damage) when in fact it is being
+given seven times English's memory.
+
+\begin{table}[t]
+\centering
+\caption{Budget and damage under the three protocols for
+\texttt{evict\_snapkv}. $P$ is the mean context length. ``Removed'' is the
+fraction of the cache a fixed budget of 1024 entries actually discards, averaged
+per document. Damage is perplexity increase (\%); a dash-free 0.00 means the
+language was not compressed.}
+\label{tab:protocol}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrrrrrr}
+\toprule
+& & & \multicolumn{2}{c}{entries kept} & & \multicolumn{3}{c}{damage (\%)} \\
+\cmidrule(lr){4-5}\cmidrule(lr){7-9}
+Model & Lang & $P$ & ratio 0.6 & budget & removed & ratio & budget & equal \\
+\midrule
+\input{tables/tab_protocol.tex}
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/fig2_protocols.pdf}
+\caption{The same sweep under three protocols. Top: entries kept per language.
+A fixed ratio spreads the budget 7.5$\times$ under Llama and 6.0$\times$ under
+Qwen; a fixed budget spreads it 5.2$\times$ and 5.1$\times$ and leaves short
+contexts untouched; equal memory is flat by construction. Bottom: damage under
+the same selector. The fixed-budget bars are near zero because the protocol
+does not compress the languages that would be damaged.}
+\label{fig:protocols}
+\end{figure}
+
+\subsection{Selection is first-order, aggregation second-order}
+
+Table~\ref{tab:operator} isolates the aggregation step. \texttt{evict\_snapkv}
+and \texttt{merge\_snapkv} use the same SnapKV importance scores and differ only
+in whether selected entries are dropped or merged into their neighbours.
+Merging is worse in all ten language--model cells, with paired Wilcoxon
+$p\le0.023$ after Holm correction. The effect is largest for Nepali under Llama
+(6.78\% to 10.01\%) and smallest for Bengali under Llama (0.32\% to 0.53\%).
+
+The magnitude, however, is small next to the choice of selection rule. Holding
+the merge operator fixed and varying only the selection rule moves damage by
+8--11 points on average (Table~\ref{tab:selection}); the operator gap is
+0.6--0.9 points. The median ratio of selection spread to operator gap is 14.4
+for Llama and 12.4 for Qwen. The sharpest illustration is Qwen Amharic, where
+attention-free eviction reaches 26.61\% while merge-with-SnapKV-selection
+reaches 5.32\%: a good selector with the ``wrong'' operator beats a bad
+selector with the ``right'' one by a factor of five.
+
+\begin{table}[t]
+\centering
+\caption{Operator control: identical SnapKV selection scores, eviction versus
+merging, at equal memory. $\Delta$ is merge minus evict (positive = merging
+worse). $p$ is Holm-corrected across the five languages within each model.}
+\label{tab:operator}
+\small
+\begin{tabular}{llcccc}
+\toprule
+Model & Language & evict & merge & $\Delta$ & $p_{\text{Holm}}$ \\
+\midrule
+\input{tables/tab_operator.tex}
+\end{tabular}
+\end{table}
+
+\subsection{Attention-free selectors}
+
+Attention-free scores are worse than SnapKV in every cell. \texttt{evict\_vk}
+is 2.5--12.0 points worse under Llama and 5.2--22.0 points worse under Qwen;
+\texttt{evict\_keynorm} is 2.6--9.2 and 3.1--5.9 points worse respectively. A
+sliding window is worse in nine of ten cells, the exception being Llama
+Amharic, where it ties ($-0.17$ points). The absolute gaps are the right
+statistic here: ratios against SnapKV explode under Llama only because SnapKV
+sits on the 0.3\% floor.
+
+\section{Discussion}
+
+\paragraph{Why fertility fails as a proxy.}
+Fertility measures how finely a tokenizer slices a string. Damage measures how
+much information the model loses when entries are removed. The two would be
+related only if token boundaries were aligned with the units the model relies
+on, and they are not: a merged entry averages post-RoPE keys, so it is not the
+rotation of any position, and a word boundary in one script does not correspond
+to a semantic unit in another. Our data are consistent with this: the languages
+that break are those whose attention structure is diffuse (Nepali, Amharic),
+not those with the most tokens.
+
+\paragraph{Post-RoPE merging.}
+Because keys are rotated before the cache is written, averaging two keys
+produces a vector that no position would have produced. This is a plausible
+mechanism for the consistent merge penalty, and it predicts that un-rotating,
+merging and re-rotating would recover part of the gap. We state this as a
+hypothesis; the ablation is not in this draft.
+
+\paragraph{Implications for benchmarking.}
+Report $(B,r)$, not $r$ alone. State the tokenizer. Do not select languages by
+fertility under one tokenizer and generalise to another. If a fixed budget is
+used, report the fraction of each language's cache that was actually removed,
+because that fraction is the experiment.
+
+\section{Limitations}
+
+\paragraph{Scale.}
+We study 1B and 3B models on a single GPU class. Fertility ratios are tokenizer
+properties and transfer across scale; the absolute damage at 87\% removal may
+not.
+
+\paragraph{Likelihood only.}
+All results here are likelihood-based (perplexity, KL, top-1 agreement). A
+free-running generation study and a long-range retrieval probe are in progress
+and are not reported; the operator claim in particular should be read as a
+statement about next-token distributions, not about generated text or recall.
+
+\paragraph{Two tokenizers.}
+Two English-centric BPE tokenizers is a probe, not a survey. The correct
+reading is that fertility is tokenizer-dependent, not that we have measured the
+space of tokenizers.
+
+\paragraph{Languages and data.}
+Five non-English languages, all written, all from FLORES-200. The regression
+has $n=5$, so we treat its $p$-values as descriptive and lean on the effect
+sizes and the sign reversal.
+
+\paragraph{Statistics.}
+Documents are consecutive FLORES sentences and are not independent; paired
+tests over documents should be read as descriptive.
+
+\section{Conclusion}
+
+KV-cache compression is evaluated at a fixed ratio or a fixed budget, and both
+compare languages at unequal memory. We formalise why no protocol can avoid
+this, and show empirically that the choice changes the headline number by an
+order of magnitude. At equal memory, damage is bimodal and uncorrelated with
+fertility, and the ordering of languages by fragility is stable across two
+tokenizers even though the ordering by fertility is not. Selection dominates
+aggregation by more than a factor of ten. The practical recommendation is
+narrow and testable: report the budget and the ratio, name the tokenizer, and
+compare languages at equal memory.
+
+\appendix
+
+\section{Equal-memory damage with 95\% bootstrap intervals}
+\label{app:ci}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{longtable}{llccccc}
+\caption{Perplexity increase (\%) with 95\% percentile bootstrap intervals over
+60 documents.}\\
+\toprule
+Model & Policy & NE & HI & BN & TA & AM \\
+\midrule
+\endfirsthead
+\toprule
+Model & Policy & NE & HI & BN & TA & AM \\
+\midrule
+\endhead
+\input{tables/tab_equal_memory_ci.tex}
+\end{longtable}
+
+\section{Dose--response regression}
+\label{app:regression}
+\small
+\begin{table}[H]
+\centering
+\caption{Slope of perplexity increase on log token expansion, per policy.
+No slope is significant at $n=5$ (all $p\ge0.10$), and the sign of the
+\texttt{evict\_snapkv} slope reverses between models.}
+\label{tab:regression}
+\small
+\begin{tabular}{lccc@{\hskip 18pt}lccc}
+\toprule
+\multicolumn{4}{c}{Llama-3.2-1B} & \multicolumn{4}{c}{Qwen2.5-3B} \\
+\cmidrule(lr){1-4}\cmidrule(lr){5-8}
+Policy & slope & $R^2$ & $p$ & Policy & slope & $R^2$ & $p$ \\
+\midrule
+\input{tables/tab_regression.tex}
+\end{tabular}
+\end{table}
+
+\section{Selection spread versus operator gap}
+\label{app:selection}
+\small
+\begin{table}[H]
+\centering
+\caption{Spread across six selection rules with the merge operator fixed,
+against the eviction-to-merge gap at fixed SnapKV selection.}
+\label{tab:selection}
+\begin{tabular}{llccc}
+\toprule
+Model & Language & selection spread & operator gap & ratio \\
+\midrule
+\input{tables/tab_selection.tex}
+\end{tabular}
+\end{table}
+
+\clearpage
+\begin{thebibliography}{99}
+
+\bibitem[Ahia et al.(2023)]{ahia2023} Orevaoghene Ahia, Sachin Kumar, Hila
+  Gonen, Jungo Kasai, David Mortensen, Noah Smith, and Yulia Tsvetkov. Do all
+  languages cost the same? Tokenization in the era of large language models.
+  In \emph{EMNLP}, 2023.
+
+\bibitem[Chitty-Venkata et al.(2025)]{chitty2025} Krishna Teja Chitty-Venkata,
+  Jie Ye, Xian-He Sun, Anthony Kougkas, Murali Emani, Venkatram Vishwanath, and
+  Bogdan Nicolae. PagedEviction: Structured block-wise KV cache pruning for
+  efficient large language model inference. arXiv:2509.04377, 2025.
+
+\bibitem[Devoto et al.(2024)]{devoto2024} Alessio Devoto et al. A simple and
+  effective $L_2$ norm-based strategy for KV cache compression. 2024.
+
+\bibitem[Goyal et al.(2022)]{goyal2022} Naman Goyal, Cynthia Gao, Vishrav
+  Chaudhary, Peng-Jen Chen, Guillaume Wenzek, Da Ju, Sanjana Krishnan, Marc'Aurelio
+  Ranzato, Francisco Guzm\'an, and Angela Fan. The FLORES-200 evaluation
+  benchmark. 2022.
+
+\bibitem[Kwon et al.(2023)]{kwon2023} Woosuk Kwon, Zhuohan Li, Siyuan Zhuang,
+  Ying Sheng, Lianmin Zheng, Cody Yu, Joseph Gonzalez, Hao Zhang, and Ion
+  Stoica. Efficient memory management for large language model serving with
+  PagedAttention. In \emph{SOSP}, 2023.
+
+\bibitem[Li et al.(2024)]{li2024snapkv} Yuhong Li, Yingbing Huang, Bowen Yang,
+  Bharat Venkitesh, Acyr Locatelli, Hanchen Ye, Tianle Cai, Patrick Lewis, and
+  Deming Chen. SnapKV: LLM knows what you are looking for before generation.
+  In \emph{NeurIPS}, 2024.
+
+\bibitem[Liu et al.(2023)]{liu2023scissorhands} Zichang Liu, Aditya Desai,
+  Fangyu Liu, Anurag Dalal, and Anshumali Shrivastava.
+  Scissorhands: Exploiting the persistence of importance hypothesis for LLM KV
+  cache compression at test time. In \emph{NeurIPS}, 2023.
+
+\bibitem[Liu et al.(2024)]{liu2024kivi} Zirui Liu, Jiayi Yuan, Hongye Jin,
+  Shaochen Zhong, Zhaozhuo Xu, Vladimir Braverman, Beidi Chen, and Xia Hu.
+  KIVI: A tuning-free asymmetric 2-bit quantization for KV cache. In
+  \emph{ICML}, 2024.
+
+\bibitem[Petrov et al.(2023)]{petrov2023} Aleksandar Petrov, Emanuele La Malfa,
+  Philip Torr, and Adel Bibi. Language model tokenizers introduce unfairness
+  between languages. In \emph{NeurIPS}, 2023.
+
+\bibitem[Rust et al.(2021)]{rust2021} Phillip Rust, Jonas Pfeiffer, Ivan
+  Vuli\'c, Sebastian Riedel, and Iryna Gurevych. How good is your tokenizer?
+  On the monolingual performance of multilingual language models. In
+  \emph{ACL}, 2021.
+
+\bibitem[Xiao et al.(2023)]{xiao2023} Guangxuan Xiao, Yuandong Tian, Beidi
+  Chen, Song Han, and Mike Lewis. Efficient streaming language models with
+  attention sinks. In \emph{ICLR}, 2024.
+
+\bibitem[Zhang et al.(2023)]{zhang2023h2o} Zhenyu Zhang, Ying Sheng, Tianyi
+  Zhou, Tianlong Chen, Lianmin Zheng, Ruisi Cai, Zhao Song, Yuandong Tian,
+  Christopher R\'e, Clark Barrett, Zhangyang Wang, and Beidi Chen. H2O: Heavy
+  hitter oracle for efficient generative inference of large language models.
+  In \emph{NeurIPS}, 2023.
+
+\bibitem[Zhang et al.(2024)]{zhang2024cam} Yuxin Zhang et al. CaM: Cache
+  merging for memory-efficient LLM inference. In \emph{ICML}, 2024.
+
+\end{thebibliography}
+
+\end{document}

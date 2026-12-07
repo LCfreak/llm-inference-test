@@ -1,0 +1,8 @@
+tokenizer,vocab,nepali,hindi,bengali,tamil,amharic,basis,unit,provenance,status
+Llama-3.2-1B-Instruct,128000,2.52,2.49,5.68,7.37,7.48,mean_of_per_doc_ratios,6-sentence docs,run harness,RAN
+Qwen2.5-3B,151665,4.32,4.37,4.98,5.94,4.04,mean_of_per_doc_ratios,6-sentence docs,run harness,RAN
+Qwen2.5-72B,151665,4.26,4.30,4.98,5.86,3.95,mean_of_per_doc_ratios,6-sentence docs,AutoTokenizer,TOKENIZER_ONLY
+cl100k_base_gpt35,100277,4.62,4.66,5.74,7.29,7.38,mean_of_per_doc_ratios,6-sentence docs,tiktoken,TOKENIZER_ONLY
+o200k_base_gpt4o,200019,1.56,1.54,1.69,1.94,5.64,mean_of_per_doc_ratios,6-sentence docs,tiktoken,TOKENIZER_ONLY
+Mistral-Nemo Tekken,131072,2.07,1.77,2.04,2.14,7.16,mean_of_per_doc_ratios,6-sentence docs,AutoTokenizer,TOKENIZER_ONLY
+Phi-3-mini,32011,4.31,4.43,5.26,5.61,6.99,mean_of_per_doc_ratios,6-sentence docs,AutoTokenizer,TOKENIZER_ONLY

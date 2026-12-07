@@ -1,9 +1,31 @@
 cff-version: 1.2.0
-message: "If you use this work, please cite it as below."
-title: "Language-Fair LLM Serving: The Systems Cost of Tokenizer Fertility and KV-Cache Compression for Devanagari"
+message: "If you use this code or these results, please cite the manuscript."
+title: "Selection, Not Aggregation: Matched-Memory KV-Cache Compression Across Languages"
+abstract: >-
+  KV-cache compression is normally evaluated at a fixed compression ratio or at a
+  fixed token budget. Across languages, both protocols are confounded: a fixed
+  ratio gives a high-fertility language proportionally more memory, and a fixed
+  budget leaves short-context languages uncompressed. We formalise the three
+  protocols, prove that budget and ratio cannot both be held constant when
+  fertility differs, and sweep six languages, twelve compression policies and two
+  tokenizers at an equal-memory budget of roughly 200 entries. Fertility is a
+  property of the tokenizer rather than the language; damage does not track
+  fertility; and at matched memory the choice of selection rule moves damage by
+  8-11 perplexity points while eviction versus merging moves it by 0.55-0.89.
 authors:
-  - family-names: Bhattarai
-    given-names: Ashutosh
-    affiliation: "Pulchowk Campus, Institute of Engineering, Tribhuvan University"
-url: "https://github.com/LCfreak/llm-inference-test"
+  - family-names: "Bhattarai"
+    given-names: "Ashutosh"
+    affiliation: "Pulchowk Campus, Tribhuvan University"
+year: 2026
+version: "0.9"
+date-released: "2026-12-07"
+license: MIT
 type: software
+repository-code: "https://github.com/LCfreak/llm-inference-test"
+keywords:
+  - kv-cache
+  - compression
+  - multilingual
+  - tokenization
+  - llm-inference
+  - perplexity

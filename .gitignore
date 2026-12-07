@@ -1,1 +1,26 @@
-old_unpolished.md
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+
+# Runtime output (results/ holds the released copy; out/ is scratch)
+out/
+llm_env/
+.venv/
+
+# Model weights and caches
+models/
+*.safetensors
+*.gguf
+.cache/
+
+# Data downloads (the joined corpus is committed; raw downloads are not)
+data/flores200/raw/
+
+# Editor
+.vscode/
+*.code-workspace
