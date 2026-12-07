@@ -145,8 +145,9 @@ entries**. It does not keep the same **fraction of content**.
 | fraction of document covered | 100% | 13.4% |
 
 This is the deployment condition: a fixed device gives an Amharic request the
-same memory as an English one. It is **not** a content-fairness claim, and the
-draft should not describe it as "holding content constant." Equal retention (a
+same memory as an English one. It is **not** a content-fairness claim, and it
+should never be described as "holding content constant," even though that
+reading is tempting. Equal retention (a
 fixed ratio) is the content-coverage control. Both controls are legitimate and
 answer different questions.
 
